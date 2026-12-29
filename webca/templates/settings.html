@@ -21,7 +21,7 @@
 
   <div class="card">
     <h3>Web-UI login password</h3>
-    <p class="muted">The password you use to sign in to this web interface.</p>
+    <p class="muted">The password you use to sign in to this web interface. Changing it signs out every other session.</p>
     <form method="post" action="{{ url_for('change_login_password') }}" class="stack" style="max-width:34rem">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label>Current password<input type="password" name="current" autocomplete="off"></label>

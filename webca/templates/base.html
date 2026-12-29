@@ -12,7 +12,7 @@
 <div id="progress-bar"></div>
 <header class="topbar">
   <a class="brand" href="{{ url_for('dashboard') }}">🔐 SuperSimpleCA</a>
-  {% if session.get('logged_in') and ca_initialized %}
+  {% if logged_in and ca_initialized %}
   <nav>
     <a href="{{ url_for('dashboard') }}">Certificates</a>
     <a href="{{ url_for('issue') }}">Issue</a>
@@ -23,7 +23,7 @@
   </nav>
   {% endif %}
   <div class="topbar-right">
-    {% if session.get('logged_in') %}
+    {% if logged_in %}
     <div class="bell-wrap" id="bell-wrap">
       <button class="bell" id="bell-btn" aria-label="Notifications" title="Notifications">
         🔔{% if notif_unread %}<span class="bell-badge" id="bell-badge">{{ notif_unread if notif_unread < 100 else '99+' }}</span>{% else %}<span class="bell-badge" id="bell-badge" hidden></span>{% endif %}
@@ -64,8 +64,11 @@
         <a href="{{ url_for('unlock') }}" class="pill pill-warn">CA locked</a>
       {% endif %}
     {% endif %}
-    {% if session.get('logged_in') %}
-      <a class="linkbtn" href="{{ url_for('logout') }}">logout</a>
+    {% if logged_in %}
+      <form method="post" action="{{ url_for('logout') }}" class="inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="linkbtn">logout</button>
+      </form>
     {% endif %}
   </div>
 </header>

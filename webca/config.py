@@ -10,6 +10,8 @@ INSTANCE_DIR = os.path.join(HERE, "instance")
 FLASK_SECRET_PATH = os.path.join(INSTANCE_DIR, "flask_secret")
 PERSIST_KEY_PATH = os.path.join(INSTANCE_DIR, "persist.key")
 
+MIN_PASSWORD_LENGTH = 6
+
 DEFAULTS = {
     # CA data root: the existing SuperSimpleCA directory (parent of webca/).
     "ca_root": os.path.dirname(HERE),
@@ -36,7 +38,8 @@ DEFAULTS = {
         "wizard_active": False,
         "wizard_dismissed": False,
     },
-    "session_timeout_minutes": 60,
+    "session_timeout_minutes": 60,   # idle timeout
+    "session_max_hours": 12,         # sign in again after this long, even if active
     "ca_unlock_timeout_minutes": 15,
     "require_login": True,
     # Set true when served over HTTPS (e.g. behind Caddy) so the session cookie

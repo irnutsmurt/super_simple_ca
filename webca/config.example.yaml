@@ -14,6 +14,7 @@ tls_key: null        # e.g. /path/to/webui.key
 
 require_login: true                 # password login for the web UI
 session_timeout_minutes: 60         # web login idle timeout
+session_max_hours: 12               # sign in again after this long, even if active
 ca_unlock_timeout_minutes: 15       # how long the CA passphrase stays unlocked
 secure_cookies: false               # set true when served over HTTPS (e.g. behind Caddy)
 

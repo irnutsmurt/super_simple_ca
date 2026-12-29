@@ -26,8 +26,8 @@ def main():
 
     while True:
         p1 = getpass.getpass("Set web-UI admin password: ")
-        if len(p1) < 6:
-            print("  Please use at least 6 characters.")
+        if len(p1) < configmod.MIN_PASSWORD_LENGTH:
+            print(f"  Please use at least {configmod.MIN_PASSWORD_LENGTH} characters.")
             continue
         p2 = getpass.getpass("Confirm password: ")
         if p1 != p2:

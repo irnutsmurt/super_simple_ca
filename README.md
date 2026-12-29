@@ -129,14 +129,18 @@ to multiple replicas). Notes:
 ## Security model
 
 - **Web login**: single admin password (hashed with Werkzeug/PBKDF2, stored in `config.yaml`).
-  Set/reset it with `setup.py`.
+  Set/reset it with `setup.py` (restart the service afterwards).
+- **Sessions**: tracked server-side, with only a hash of each session ID stored in `certificates.db`.
+  Signing out ends the session immediately, and changing the login password ends every other session
+  and its CA unlock. Sessions expire after `session_timeout_minutes` idle (background polling doesn't
+  count) and after `session_max_hours` regardless of activity.
 - **LAN-only**: external/public source IPs are always refused. Optionally list specific private IPs
   or CIDR ranges in `ip_allowlist`; non-private entries are ignored with a warning. `remote_addr` is
   used directly (no `X-Forwarded-For` trust), so run without a reverse proxy, or add proxy handling
   before trusting it.
-- **Single worker**: the CA-unlock passphrase lives in a per-process, in-memory vault keyed by a
-  random session token; it never touches disk or the cookie and expires after
-  `ca_unlock_timeout_minutes` of idle time. Because the vault is in-process, run **one process**
+- **Single worker**: the CA-unlock passphrase lives in a per-process, in-memory vault keyed by
+  the login session; it never touches disk or the cookie and expires after
+  `ca_unlock_timeout_minutes`. Because the vault is in-process, run **one process**
   (the built-in `app.py` uses `threaded=True`). Don't put it behind multi-process gunicorn without
   moving the vault to a shared store.
 - **CA passphrase**: when the CA key is encrypted, signing/revoking/renewing require an in-browser
@@ -331,7 +335,7 @@ journalctl -u supersimpleca -f      # logs
 ## Configuration
 
 See `webca/config.example.yaml`. Key options: `host`, `port`, `tls_cert`/`tls_key`, `ip_allowlist`,
-`session_timeout_minutes`, `ca_unlock_timeout_minutes`, and `cert_defaults`.
+`session_timeout_minutes`, `session_max_hours`, `ca_unlock_timeout_minutes`, and `cert_defaults`.
 
 ## Repository layout
 
@@ -346,6 +350,8 @@ See `webca/config.example.yaml`. Key options: `host`, `port`, `tls_cert`/`tls_ke
 | `webca/certparse.py` | index.txt and X.509 parsing |
 | `webca/paths.py` | CA directory layout |
 | `webca/auth.py` | login, IP allowlist, CA-unlock vault |
+| `webca/sessions.py` | server-side login sessions |
+| `test/test_sessions.py` | session security tests |
 | `webca/config.py` | config + secrets |
 | `webca/publish.py`, `caddyadmin.py`, `pihole.py` | service publishing |
 | `webca/migrate_to_sqlite.py` | one-time (re-runnable) mirror build, with backup |

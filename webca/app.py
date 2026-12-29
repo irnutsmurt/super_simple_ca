@@ -21,6 +21,7 @@ import acme_store as acme_store_mod
 import pihole
 import caddyadmin
 import publish as publishmod
+import sessions
 import auth
 import ca_ops
 import config as configmod
@@ -183,6 +184,7 @@ if (cfg.get("acme", {}).get("enabled") and ops.layout.is_ca_initialized()
 # forces a fresh sign-in (which, with auto-unlock, re-unlocks the CA).
 import secrets as _secrets  # noqa: E402
 INSTANCE_TOKEN = _secrets.token_hex(8)
+auth.configure(sessions.SessionStore(ops.layout.sqlite_db), cfg, INSTANCE_TOKEN)
 
 # With on_restart="persist", load the machine-key-wrapped CA passphrase now so
 # the CA is unlocked for everyone immediately after a restart.
@@ -293,10 +295,6 @@ def _gate():
     # for them (they remain behind the IP allowlist checked above).
     if request.blueprint == "acme":
         return
-    # Force re-login after a restart when configured to do so.
-    if (cfg.get("on_restart") == "relogin" and auth.is_logged_in()
-            and session.get("inst") != INSTANCE_TOKEN):
-        auth.do_logout()
     # CSRF: validate on all state-changing requests (bypassed under app.testing).
     if (not app.testing and request.method in ("POST", "PUT", "PATCH", "DELETE")
             and not auth.csrf_valid()):
@@ -346,14 +344,35 @@ def _inject():
         "notif_unread": unread,
         "notif_recent": recent,
         "csrf_token": auth.csrf_token(),
+        "logged_in": auth.is_logged_in(),
     }
 
 
 # --------------------------------------------------------------------- auth
+def _confirm_login_password(password):
+    """Re-check the login password inside a session; return an error or None.
+
+    Shares the sign-in throttle, so a hijacked session can't be used to guess
+    the password without limit.
+    """
+    thr = cfg.get("login_throttle", {})
+    limits = (thr.get("max_fails", 5), thr.get("window_seconds", 300),
+              thr.get("lock_seconds", 300))
+    ip = request.remote_addr or "?"
+    wait = auth.login_blocked(ip, *limits)
+    if wait:
+        return f"Too many failed attempts. Try again in {wait} seconds."
+    if not auth.verify_password(cfg["auth"].get("password_hash"), password):
+        auth.record_login_failure(ip, *limits)
+        return "Your web-UI login password is incorrect."
+    auth.clear_login_failures(ip)
+    return None
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if not cfg["require_login"]:
-        auth.do_login()
+        auth.do_login(cfg["auth"].get("password_hash"))
         return redirect(url_for("dashboard"))
     thr = cfg.get("login_throttle", {})
     ip = request.remote_addr or "?"
@@ -364,13 +383,13 @@ def login():
             flash(f"Too many failed attempts. Try again in {wait} seconds.", "error")
             return render_template("login.html", configured=bool(cfg["auth"].get("password_hash")))
         pw = request.form.get("password", "")
-        if auth.verify_password(cfg["auth"].get("password_hash"), pw):
+        pw_hash = cfg["auth"].get("password_hash")
+        if auth.verify_password(pw_hash, pw):
             auth.clear_login_failures(ip)
-            auth.do_login()
-            session["inst"] = INSTANCE_TOKEN
+            auth.do_login(pw_hash)
             if _try_autounlock(pw):
                 flash("Signed in — CA auto-unlocked.", "ok")
-            nxt = request.args.get("next") or url_for("dashboard")
+            nxt = auth.safe_next(request.args.get("next"), url_for("dashboard"))
             return redirect(nxt)
         locked_until = auth.record_login_failure(
             ip, thr.get("max_fails", 5), thr.get("window_seconds", 300), thr.get("lock_seconds", 300))
@@ -387,7 +406,7 @@ def login():
     return render_template("login.html", configured=configured)
 
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
 def logout():
     auth.do_logout()
     flash("Logged out.", "ok")
@@ -440,15 +459,16 @@ def unlock():
         flash("The CA key is not passphrase-protected; no unlock needed.", "ok")
         return redirect(url_for("dashboard"))
     autounlock = _autounlock_enabled()
-    nxt = request.args.get("next") or url_for("dashboard")
+    nxt = auth.safe_next(request.args.get("next"), url_for("dashboard"))
     if request.method == "POST":
         # When auto-unlock is enrolled, unlocking via the login password recovers
         # the CA passphrase — so the CA passphrase never has to be typed, even
         # after a restart wiped the in-memory unlock.
         login_pw = request.form.get("login_password", "")
         if autounlock and login_pw:
-            if not auth.verify_password(cfg["auth"].get("password_hash"), login_pw):
-                flash("Login password is incorrect.", "error")
+            error = _confirm_login_password(login_pw)
+            if error:
+                flash(error, "error")
             else:
                 ca_pass = crypto.unwrap(
                     login_pw, crypto.salt_from_hex(ops.store.get_meta(AUTOUNLOCK_SALT)),
@@ -758,7 +778,7 @@ def archive_cert(serial):
         flash(f"Archived {rec['common_name']}. It's hidden from your lists but still in the CA.", "ok")
     except Exception as e:  # noqa: BLE001
         flash(f"Could not archive: {e}", "error")
-    return redirect(request.form.get("next") or url_for("dashboard"))
+    return redirect(auth.safe_next(request.form.get("next"), url_for("dashboard")))
 
 
 @app.route("/cert/<serial>/unarchive", methods=["POST"])
@@ -1403,7 +1423,7 @@ def change_ca_passphrase():
     try:
         if action == "remove":
             ops.remove_ca_key_passphrase(current)
-            auth.clear_passphrase()
+            auth.clear_all_passphrases()
             flash("CA passphrase removed. The CA key is now unencrypted.", "ok")
         else:
             if new1 != new2:
@@ -1413,6 +1433,7 @@ def change_ca_passphrase():
                 flash("New passphrase cannot be empty.", "error")
                 return redirect(url_for("settings"))
             ops.encrypt_ca_key(new1, current_passphrase=current if ops.ca_key_encrypted() else None)
+            auth.clear_all_passphrases()   # other sessions hold the old passphrase
             auth.store_passphrase(new1, cfg["ca_unlock_timeout_minutes"])
             flash("CA passphrase updated.", "ok")
         # The stored auto-unlock / persist copies wrap the OLD passphrase; invalidate them.
@@ -1483,7 +1504,7 @@ def two_tier_create():
         flash(str(e), "error")
         return redirect(url_for("settings") + "#cakey")
     # Signing is now the intermediate; any stored root-passphrase unlocks are stale.
-    auth.clear_passphrase()
+    auth.clear_all_passphrases()
     if _autounlock_enabled():
         _disable_autounlock()
     if _persist_enabled():
@@ -1534,8 +1555,9 @@ def autounlock():
         return redirect(url_for("settings"))
     login_pw = request.form.get("login_password", "")
     ca_pass = request.form.get("ca_passphrase", "")
-    if not auth.verify_password(cfg["auth"].get("password_hash"), login_pw):
-        flash("Your web-UI login password is incorrect.", "error")
+    error = _confirm_login_password(login_pw)
+    if error:
+        flash(error, "error")
         return redirect(url_for("settings"))
     if not ops.verify_passphrase(ca_pass):
         flash("That CA passphrase is incorrect.", "error")
@@ -1552,11 +1574,15 @@ def change_login_password():
     current = request.form.get("current", "")
     new1 = request.form.get("new", "")
     new2 = request.form.get("new_confirm", "")
-    if not auth.verify_password(cfg["auth"].get("password_hash"), current):
-        flash("Current login password is incorrect.", "error")
+    error = _confirm_login_password(current)
+    if error:
+        flash(error, "error")
         return redirect(url_for("settings"))
     if not new1 or new1 != new2:
         flash("New login passwords are empty or do not match.", "error")
+        return redirect(url_for("settings"))
+    if len(new1) < configmod.MIN_PASSWORD_LENGTH:
+        flash(f"Use at least {configmod.MIN_PASSWORD_LENGTH} characters.", "error")
         return redirect(url_for("settings"))
     # If auto-unlock is enrolled, recover the CA passphrase with the old login
     # password so we can re-wrap it under the new one.
@@ -1570,7 +1596,9 @@ def change_login_password():
     configmod.save_config(cfg)
     if ca_pass is not None:
         _enroll_autounlock(new1, ca_pass)
-    flash("Login password updated." + (" Auto-unlock re-wrapped." if ca_pass else ""), "ok")
+    # Last step: end every other session and CA unlock, and re-issue this one.
+    auth.rotate_all_sessions(cfg["auth"]["password_hash"])
+    flash("Login password updated. All other sessions were signed out." + (" Auto-unlock re-wrapped." if ca_pass else ""), "ok")
     return redirect(url_for("settings"))
 
 
