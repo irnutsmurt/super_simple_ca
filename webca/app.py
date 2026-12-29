@@ -1516,14 +1516,20 @@ def two_tier_create():
     return redirect(url_for("settings") + "#cakey")
 
 
-@app.route("/settings/two-tier/export-root")
+@app.route("/settings/two-tier/export-root", methods=["POST"])
 @auth.login_required
 def two_tier_export_root():
+    # Being signed in isn't enough to take the root key: re-check the password.
+    back = url_for("setup_wizard") if _wizard_active() else url_for("settings") + "#cakey"
+    error = _confirm_login_password(request.form.get("login_password", ""))
+    if error:
+        flash(error, "error")
+        return redirect(back)
     try:
         data = ops.read_root_key()
     except CaError as e:
         flash(str(e), "error")
-        return redirect(url_for("settings") + "#cakey")
+        return redirect(back)
     return _send_bytes(data, "ca.key.pem", "application/x-pem-file")
 
 

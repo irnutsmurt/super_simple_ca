@@ -19,7 +19,7 @@ The web UI operates **in place** on the same PKI the CLI creates (`ca/`, `certs/
 `serial`, `crl/`, `configs/openssl.cnf`). OpenSSL's `index.txt` stays the source of truth; a SQLite
 mirror (`db/certificates.db`) is added for fast, filterable listing in the UI.
 
-> **Status: `v0.9.0` (pre-1.0).** Fully usable in a homelab, but interfaces may still shift
+> **Status: pre-1.0 (`0.9.x`, see [releases](https://github.com/irnutsmurt/super_simple_ca/releases)).** Fully usable in a homelab, but interfaces may still shift
 > before 1.0. Feedback and issues welcome.
 
 **New here?** The [wiki](https://github.com/irnutsmurt/super_simple_ca/wiki) is a
@@ -288,7 +288,39 @@ account. The CRL is regenerated automatically only when it can sign without a hu
 key, or the "persist across restart" passphrase); otherwise `tick.py` raises a notification to unlock
 and regenerate. The **CA** tab shows the root cert's validity/fingerprint and CRL freshness.
 
-## Deploying updates
+## Upgrading
+
+Your `config.yaml`, `instance/` and CA data are not part of the repo, so upgrading leaves them alone.
+**Back up first.** The backup contains your CA keys, so keep it private.
+
+**Docker Compose:**
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+**Bare metal (systemd),** run on the server. Set `VERSION` to the release you want, and check your
+paths and user with `systemctl cat supersimpleca`:
+
+```bash
+VERSION=v0.9.2
+sudo sh -c 'umask 077; tar czf /root/ssca-backup-$(date +%F).tgz -C /opt supersimpleca'
+
+git clone --depth 1 --branch "$VERSION" https://github.com/irnutsmurt/super_simple_ca.git ~/ssca-new
+sudo cp -r ~/ssca-new/webca/. /opt/supersimpleca/webca/
+sudo chown -R supersimpleca:supersimpleca /opt/supersimpleca/webca
+sudo -u supersimpleca /opt/supersimpleca/webca/.venv/bin/pip install --no-cache-dir -q \
+  -r /opt/supersimpleca/webca/requirements.txt
+
+sudo systemctl restart supersimpleca
+systemctl is-active supersimpleca     # expect: active
+rm -rf ~/ssca-new
+```
+
+If `ca_root` in `config.yaml` points outside `/opt/supersimpleca`, back up that directory too. If the
+service doesn't start, check `journalctl -u supersimpleca -n 50`.
+
+## Deploying updates from a dev machine
 
 Use `deploy.sh` to push code to the server without disturbing its runtime state:
 
@@ -298,7 +330,9 @@ Use `deploy.sh` to push code to the server without disturbing its runtime state:
 ```
 
 It excludes `.venv/`, `instance/`, `config.yaml` and the SQLite db/backups, then restarts the service
-over SSH.
+over SSH. The SSH user needs write access to the install directory (`install.sh` gives it to the service
+account) and permission to restart the service. Any other file in the server's `webca/` that isn't in
+your local copy is deleted.
 
 ## Deploying as a service (systemd + Caddy)
 

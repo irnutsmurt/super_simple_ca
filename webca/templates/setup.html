@@ -103,7 +103,13 @@
 
     <p style="margin:.9rem 0 .2rem"><strong>Option B — export &amp; remove it here</strong></p>
     <p class="muted" style="margin:0 0 .5rem">Download the encrypted root key, save it offline, then confirm.</p>
-    <a class="btn btn-small" href="{{ url_for('two_tier_export_root') }}">Download encrypted root key</a>
+    <form method="post" action="{{ url_for('two_tier_export_root') }}"
+          style="display:flex;gap:.4rem;align-items:center;flex-wrap:wrap">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="password" name="login_password" placeholder="web-UI login password" required
+             autocomplete="current-password" style="max-width:14rem">
+      <button class="btn btn-small">Download encrypted root key</button>
+    </form>
     <form method="post" action="{{ url_for('setup_remove_root') }}"
           style="display:flex;gap:.4rem;align-items:center;margin-top:.5rem;flex-wrap:wrap"
           onsubmit="return confirm('Delete the root private key from this server? This cannot be undone.');">

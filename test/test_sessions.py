@@ -224,6 +224,58 @@ class SessionTests(unittest.TestCase):
         self.change_pw(a)   # correct password, but locked out
         self.assertTrue(auth.verify_password(webapp.cfg["auth"]["password_hash"], PW))
 
+    # root key export
+    EXPORT = "/settings/two-tier/export-root"
+
+    def test_root_key_export_needs_login_password(self):
+        a, _ = self.login()
+        self.assertEqual(a.get(self.EXPORT).status_code, 405)
+        self.assertEqual(a.post(self.EXPORT, data={"login_password": PW}).status_code, 400)
+        for data in ({}, {"login_password": "wrong"}):
+            r = self.post(a, self.EXPORT, **data)
+            self.assertEqual(r.status_code, 302)
+            self.assertNotIn(b"PRIVATE KEY", r.data)
+        r = self.post(a, self.EXPORT, login_password=PW)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(b"ENCRYPTED", r.data)
+
+    def test_root_key_export_guessing_is_throttled(self):
+        a, _ = self.login()
+        for _ in range(5):
+            self.post(a, self.EXPORT, login_password="wrong")
+        self.assertEqual(self.post(a, self.EXPORT, login_password=PW).status_code, 302)
+
+    def test_unencrypted_root_key_is_never_exported(self):
+        a, _ = self.login()
+        webapp.ops.remove_ca_key_passphrase(CA_PW)
+        try:
+            r = self.post(a, self.EXPORT, login_password=PW)
+            self.assertEqual(r.status_code, 302)
+            self.assertNotIn(b"PRIVATE KEY", r.data)
+        finally:
+            webapp.ops.encrypt_ca_key(CA_PW)
+
+    def test_two_tier_pages_and_export(self):
+        """Runs against its own CA: both pages offer the form and it works."""
+        page_ops, root = webapp.ops, os.path.join(TMP, "two-tier")
+        webapp.ops = webapp.CaOps(root, defaults=webapp.cfg["cert_defaults"])
+        dn = {"country": "US", "state": "State", "locality": "City", "organization": "Example",
+              "organizational_unit": "Test", "common_name": "Two Tier", "email": "admin@example.com"}
+        try:
+            webapp.ops.init_ca(dn, passphrase=CA_PW, key_bits=2048)
+            webapp.ops.create_intermediate(dict(dn, common_name="Intermediate"), 365,
+                                           root_passphrase=CA_PW, int_passphrase=None)
+            a, _ = self.login()
+            for wizard, page, back in ((False, "/settings", "/settings#cakey"), (True, "/setup", "/setup")):
+                webapp._setup_cfg()["wizard_active"] = wizard
+                self.assertIn(b'action="/settings/two-tier/export-root"', a.get(page).data, page)
+                r = self.post(a, self.EXPORT, login_password="wrong")
+                self.assertEqual(r.headers["Location"], back)
+                self.assertIn(b"ENCRYPTED", self.post(a, self.EXPORT, login_password=PW).data)
+        finally:
+            webapp._setup_cfg()["wizard_active"] = False
+            webapp.ops = page_ops
+
     def test_next_redirect_stays_on_site(self):
         for bad in ("https://evil.example", "//evil.example", "/%5Cevil.example",
                     "/%09/evil.example", "javascript:alert(1)"):

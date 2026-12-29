@@ -331,9 +331,12 @@ authorityKeyIdentifier=keyid:always
         return {"int_cert": L.rel(L.int_cert), "chain": L.rel(L.int_chain)}
 
     def read_root_key(self):
-        """Return the (possibly encrypted) root private-key bytes, for export."""
+        """Return the passphrase-encrypted root private-key bytes, for export."""
         if not self.layout.root_key_present():
             raise CaError("The root private key is not on this server.")
+        if not self._key_encrypted(self.layout.ca_key):
+            raise CaError("The root key has no passphrase, so it can't be downloaded. "
+                          "Set a CA passphrase first, or copy the file on the server itself.")
         with open(self.layout.ca_key, "rb") as f:
             return f.read()
 
